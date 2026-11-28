@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 13; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 14; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -638,6 +638,7 @@
     return el('div', {
       class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
         + `${isBloodied(c) ? ' bloodied' : ''}${down && showHp() ? ' down' : ''}`,
+      style: isBloodied(c) ? `--blood-x:-${bloodOffset(c.id)}px` : null,
       dataset: { id: c.id },
     },
     el('div', { class: 'handle', title: 'Drag to reorder', onpointerdown: (e) => startDrag(e, c.id) }, '⠿'),
@@ -653,6 +654,14 @@
       ? hpButton(c)
       : el('span'),
     el('button', { class: 'cond-btn', title: 'Conditions', onclick: openCond }, '✚'));
+  }
+
+  // Stable per-creature offset (0–480px) into the blood strip, so bloodied rows don't look identical.
+  function bloodOffset(id) {
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    h ^= h >>> 13; h = Math.imul(h, 2654435761); h ^= h >>> 16;
+    return (h >>> 0) % 480;
   }
 
   function hpButton(c) {
