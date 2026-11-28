@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 15; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 16; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -658,7 +658,7 @@
     return el('div', {
       class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
         + `${isBloodied(c) ? ' bloodied' : ''}${down && showHp() ? ' down' : ''}`,
-      style: isBloodied(c) ? `--blood-x:-${bloodOffset(c.id)}px` : null,
+      style: isBloodied(c) ? `--blood-img:${bloodImage(c.id)}` : null,
       dataset: { id: c.id },
     },
     el('div', { class: 'handle', title: 'Drag to reorder', onpointerdown: (e) => startDrag(e, c.id) }, '⠿'),
@@ -676,12 +676,54 @@
     el('button', { class: 'cond-btn', title: 'Conditions', onclick: openCond }, '✚'));
   }
 
-  // Stable per-creature offset (0–480px) into the blood strip, so bloodied rows don't look identical.
-  function bloodOffset(id) {
+  // ---------- bloodied effect: a unique drip pattern per creature ----------
+  function idHash(id) {
     let h = 2166136261;
     for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
     h ^= h >>> 13; h = Math.imul(h, 2654435761); h ^= h >>> 16;
-    return (h >>> 0) % 480;
+    return h >>> 0;
+  }
+  const bloodCache = {};
+  function bloodImage(id) {
+    if (bloodCache[id]) return bloodCache[id];
+    let seed = (idHash(id) % 2147483646) + 1;
+    const r = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+    const f1 = (n) => Math.round(n * 10) / 10;
+    const W = 1200;
+    const band = 7;
+    let d = `M0 0H${W}V${band}`;
+    let x = W;
+    // Walk right→left along a wavy edge, hanging smooth teardrop drips of varied size.
+    while (x > 10) {
+      const nx = Math.max(0, x - (16 + r() * 60));
+      const e = band + r() * 4;
+      d += ` Q${f1((x + nx) / 2)} ${f1(band + 5 * r())} ${f1(nx)} ${f1(e)}`;
+      x = nx;
+      if (x < 14) break;
+      if (r() < 0.75) {
+        const L = 8 + Math.pow(r(), 1.5) * 52;
+        let bw = 2.6 + r() * 2.4;
+        let nw = bw * (0.3 + r() * 0.15);
+        const fl = bw * (1.6 + r() * 0.8);
+        const cx = x - fl;
+        bw = Math.min(bw, L * 0.24);
+        nw = Math.min(nw, bw * 0.8);
+        const bx = cx + (r() - 0.5) * 1.2;
+        d += ` L${f1(cx + fl)} ${f1(e)}`
+          + ` C${f1(cx + nw * 1.3)} ${f1(e)} ${f1(cx + nw)} ${f1(e + L * 0.12)} ${f1(cx + nw)} ${f1(e + L * 0.3)}`
+          + ` C${f1(cx + nw)} ${f1(e + L * 0.55)} ${f1(bx + bw)} ${f1(e + L - bw * 2.4)} ${f1(bx + bw)} ${f1(e + L - bw)}`
+          + ` C${f1(bx + bw)} ${f1(e + L - bw * 0.35)} ${f1(bx + bw * 0.55)} ${f1(e + L)} ${f1(bx)} ${f1(e + L)}`
+          + ` C${f1(bx - bw * 0.55)} ${f1(e + L)} ${f1(bx - bw)} ${f1(e + L - bw * 0.35)} ${f1(bx - bw)} ${f1(e + L - bw)}`
+          + ` C${f1(bx - bw)} ${f1(e + L - bw * 2.4)} ${f1(cx - nw)} ${f1(e + L * 0.55)} ${f1(cx - nw)} ${f1(e + L * 0.3)}`
+          + ` C${f1(cx - nw)} ${f1(e + L * 0.12)} ${f1(cx - nw * 1.3)} ${f1(e)} ${f1(cx - fl)} ${f1(e)}`;
+        x = cx - fl;
+      }
+    }
+    d += ' L0 0Z';
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${W}' height='90' viewBox='0 0 ${W} 90'>`
+      + `<path fill='#8f0a0a' fill-opacity='.92' d='${d}'/></svg>`;
+    bloodCache[id] = 'url("data:image/svg+xml,' + encodeURIComponent(svg).replace(/'/g, '%27') + '")';
+    return bloodCache[id];
   }
 
   function hpButton(c) {
