@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 14; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 15; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -270,16 +270,36 @@
   const canHaveHp = (c) => c.type !== 'pc' && c.type !== 'other';
   const hasHp = (c) => typeof c.maxHp === 'number' && c.maxHp > 0;
   const curHp = (c) => (typeof c.hp === 'number' ? c.hp : c.maxHp);
+  const tempHp = (c) => (c.tempHp > 0 ? c.tempHp : 0);
   const isBloodied = (c) => hpOn() && !!state.settings.bloodied && hasHp(c) && curHp(c) < c.maxHp / 2;
+  // Damage uses up temporary HP first (5e rules); healing never restores temporary HP.
   function changeHp(id, delta) {
     const c = state.combatants[id];
     if (!c || !hasHp(c)) return;
+    const paths = {};
+    if (delta < 0 && tempHp(c) > 0) {
+      const absorbed = Math.min(tempHp(c), -delta);
+      paths[`combatants/${id}/tempHp`] = tempHp(c) - absorbed > 0 ? tempHp(c) - absorbed : null;
+      delta += absorbed;
+    }
     const hp = Math.max(0, Math.min(c.maxHp, curHp(c) + delta));
     if (hp <= 0 && state.settings.hpAutoRemove) {
       removeCombatant(id, `${c.name} dropped to 0 HP — removed`);
       return;
     }
-    store.update({ [`combatants/${id}/hp`]: hp });
+    paths[`combatants/${id}/hp`] = hp;
+    store.update(paths);
+  }
+  function setTempHp(id, n) {
+    store.update({ [`combatants/${id}/tempHp`]: n > 0 ? n : null });
+  }
+  // Changing max HP keeps the damage taken (20/20 → max 25 gives 25/25; 12/20 → max 25 gives 17/25).
+  function changeMaxHp(id, max) {
+    const c = state.combatants[id];
+    if (!c || !(max > 0)) return;
+    if (!hasHp(c)) { setMaxHp(id, max); return; }
+    const hp = Math.max(0, Math.min(max, curHp(c) + (max - c.maxHp)));
+    store.update({ [`combatants/${id}/maxHp`]: max, [`combatants/${id}/hp`]: hp });
   }
   function setMaxHp(id, max) {
     if (!(max > 0)) return;
@@ -673,7 +693,8 @@
       onclick: (e) => { e.stopPropagation(); openHp(c.id); },
     },
     has
-      ? [el('span', { class: 'hp-num' }, (curHp(c) <= 0 ? '💀 ' : '❤ ') + curHp(c), el('span', { class: 'hp-max' }, '/' + c.maxHp)),
+      ? [el('span', { class: 'hp-num' }, (curHp(c) <= 0 ? '💀 ' : '❤ ') + curHp(c), el('span', { class: 'hp-max' }, '/' + c.maxHp),
+        tempHp(c) > 0 && el('span', { class: 'hp-temp' }, ' +' + tempHp(c))),
         el('span', { class: 'hp-bar' }, el('span', { class: 'hp-fill', style: `width:${Math.round(pct * 100)}%` }))]
       : '❤ +HP');
   }
@@ -688,28 +709,31 @@
       const cc = state.combatants[id];
       if (!cc) { closeModal(); return; }
       fill(status, hasHp(cc)
-        ? [el('span', { class: 'hp-big' }, String(curHp(cc))), el('span', { class: 'muted' }, ' / ' + cc.maxHp + ' HP')]
+        ? [el('span', { class: 'hp-big' }, String(curHp(cc))), el('span', { class: 'muted' }, ' / ' + cc.maxHp + ' HP'),
+          tempHp(cc) > 0 && el('span', { class: 'hp-temp big' }, ` +${tempHp(cc)} temp`)]
         : el('span', { class: 'muted' }, 'No HP set yet — enter max HP below.'));
     };
     const amount = () => parseInt(val, 10);
-    const act = (fn) => { const n = amount(); if (!(n > 0)) return; fn(n); closeModal(); };
-    const kp = keypad(null, (v) => { val = v.replace('-', ''); }, () => act((n) => (hasHp(state.combatants[id]) ? changeHp(id, -n) : setMaxHp(id, n))));
+    const act = (fn) => { const n = amount(); if (!(n >= 0) || isNaN(n)) return; fn(n); closeModal(); };
+    const actPos = (fn) => act((n) => { if (n > 0) fn(n); });
+    const kp = keypad(null, (v) => { val = v.replace('-', ''); }, () => actPos((n) => (hasHp(state.combatants[id]) ? changeHp(id, -n) : setMaxHp(id, n))));
     const has = hasHp(c);
     const m = openModal({
       title: typedTitle(c, 'HP'),
       cls: 'kp-modal',
       refresh: drawStatus,
       body: el('div', null, status, el('div', { class: 'muted small', style: 'margin:.3rem 0 .5rem' },
-        has ? 'Enter an amount, then Damage or Heal.' : 'Enter the creature\'s max HP.'), kp.el),
+        has ? 'Enter an amount, then Damage or Heal (or set temp / max HP). Damage uses temp HP first.' : 'Enter the creature\'s max HP.'), kp.el),
       footer: has
         ? [
-          el('button', { class: 'btn', onclick: () => act((n) => setMaxHp(id, n)) }, 'Set max'),
-          el('button', { class: 'btn heal', onclick: () => act((n) => changeHp(id, n)) }, '＋ Heal'),
-          el('button', { class: 'btn dmg', onclick: () => act((n) => changeHp(id, -n)) }, '− Damage'),
+          el('button', { class: 'btn', title: 'Set max HP to this amount', onclick: () => actPos((n) => changeMaxHp(id, n)) }, 'Max'),
+          el('button', { class: 'btn temp', title: 'Set temporary HP to this amount (0 clears)', onclick: () => act((n) => setTempHp(id, n)) }, 'Temp'),
+          el('button', { class: 'btn heal', onclick: () => actPos((n) => changeHp(id, n)) }, '＋ Heal'),
+          el('button', { class: 'btn dmg', onclick: () => actPos((n) => changeHp(id, -n)) }, '− Damage'),
         ]
         : [
           el('button', { class: 'btn', onclick: () => closeModal() }, 'Cancel'),
-          el('button', { class: 'btn primary', onclick: () => act((n) => setMaxHp(id, n)) }, 'Set max HP'),
+          el('button', { class: 'btn primary', onclick: () => actPos((n) => setMaxHp(id, n)) }, 'Set max HP'),
         ],
     });
     m.keydown = kp.keydown;
@@ -1090,6 +1114,7 @@
     const hpEditable = showHp() && canHaveHp(c);
     const maxIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '1', value: hasHp(c) ? String(c.maxHp) : '' });
     const curIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '0', value: hasHp(c) ? String(curHp(c)) : '' });
+    const tmpIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '0', value: tempHp(c) ? String(tempHp(c)) : '' });
     const save = () => {
       if (!state.combatants[id]) { closeModal(); return; }
       const nm = name.value.trim();
@@ -1105,6 +1130,9 @@
           cur = Math.max(0, Math.min(mx, cur));
           if (mx !== c.maxHp) paths[`combatants/${id}/maxHp`] = mx;
           if (cur !== curHp(c)) paths[`combatants/${id}/hp`] = cur;
+          const tmp = parseInt(tmpIn.value, 10);
+          const newTmp = tmp > 0 ? tmp : 0;
+          if (newTmp !== tempHp(c)) paths[`combatants/${id}/tempHp`] = newTmp || null;
         } else if (!maxIn.value.trim() && hasHp(c)) {
           paths[`combatants/${id}/maxHp`] = null;
           paths[`combatants/${id}/hp`] = null;
@@ -1126,7 +1154,7 @@
         field('Type', typePicker(type, (t) => { type = t; })),
         prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens', hidden, (v) => { hidden = v; }),
         hpEditable && el('div', { class: 'hp-edit-row' },
-          field('Current HP', curIn), field('Max HP', maxIn)),
+          field('Current HP', curIn), field('Max HP', maxIn), field('Temp HP', tmpIn)),
         field('Initiative',
           el('div', { class: 'inline' },
             el('span', { class: 'big-num' }, hasInit ? String(c.init) : 'not set'),
@@ -1563,27 +1591,33 @@
   function miniHpEditor(c) {
     const has = hasHp(c);
     const input = el('input', {
-      class: 'mini-hp-input', type: 'number', inputmode: 'numeric', min: '1',
+      class: 'mini-hp-input', type: 'number', inputmode: 'numeric', min: '0',
       placeholder: has ? 'amount' : 'max HP', value: miniHpVal,
     });
     const done = () => { miniHpEdit = null; miniHpVal = ''; renderMini(); };
-    const apply = (sign) => {
+    // kind: 'dmg' | 'heal' | 'temp' | 'max'
+    const apply = (kind) => {
       const n = parseInt(input.value, 10);
-      if (!(n > 0)) { input.focus(); return; }
+      if (isNaN(n) || n < 0 || (n === 0 && kind !== 'temp')) { input.focus(); return; }
       if (!hasHp(state.combatants[c.id] || {})) setMaxHp(c.id, n);
-      else changeHp(c.id, sign * n);
+      else if (kind === 'dmg') changeHp(c.id, -n);
+      else if (kind === 'heal') changeHp(c.id, n);
+      else if (kind === 'temp') setTempHp(c.id, n);
+      else if (kind === 'max') changeMaxHp(c.id, n);
       done();
     };
     input.addEventListener('input', () => { miniHpVal = input.value; });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); apply(-1); } // Enter = damage (most common)
+      if (e.key === 'Enter') { e.preventDefault(); apply('dmg'); } // Enter = damage (most common)
       else if (e.key === 'Escape') { e.preventDefault(); done(); }
     });
     return el('div', { class: 'mini-hp-editor' }, input,
       has
-        ? [el('button', { class: 'mini-btn dmg', title: 'Damage (Enter)', onclick: () => apply(-1) }, '− Dmg'),
-          el('button', { class: 'mini-btn heal', title: 'Heal', onclick: () => apply(1) }, '+ Heal')]
-        : el('button', { class: 'mini-btn primary', onclick: () => apply(1) }, 'Set'),
+        ? [el('button', { class: 'mini-btn dmg', title: 'Damage (Enter) — uses temp HP first', onclick: () => apply('dmg') }, '− Dmg'),
+          el('button', { class: 'mini-btn heal', title: 'Heal', onclick: () => apply('heal') }, '+ Heal'),
+          el('button', { class: 'mini-btn temp', title: 'Set temporary HP (0 clears)', onclick: () => apply('temp') }, 'Temp'),
+          el('button', { class: 'mini-btn', title: 'Set max HP', onclick: () => apply('max') }, 'Max')]
+        : el('button', { class: 'mini-btn primary', onclick: () => apply('max') }, 'Set max'),
       el('button', { class: 'mini-btn', title: 'Close', onclick: done }, '✕'));
   }
 
@@ -1614,7 +1648,9 @@
         class: 'mini-hp' + (hasHp(c) && curHp(c) < c.maxHp / 2 ? ' low' : '') + (miniHpEdit === c.id ? ' open' : ''),
         title: 'Damage / heal',
         onclick: () => { miniHpEdit = miniHpEdit === c.id ? null : c.id; miniHpVal = ''; renderMini(); },
-      }, hasHp(c) ? `${curHp(c) <= 0 ? '💀' : '❤'} ${curHp(c)}/${c.maxHp}` : '❤ +HP')),
+      }, hasHp(c)
+        ? [`${curHp(c) <= 0 ? '💀' : '❤'} ${curHp(c)}/${c.maxHp}`, tempHp(c) > 0 && el('span', { class: 'hp-temp' }, ` +${tempHp(c)}`)]
+        : '❤ +HP')),
       miniHpEdit === c.id && miniHpEditor(c)])),
       pendingCount > 0 && el('div', { class: 'mini-note' }, `${pendingCount} waiting for initiative`),
       !vis.length && !pendingCount && el('div', { class: 'mini-note' }, 'No combatants yet'));
