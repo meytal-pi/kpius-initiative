@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 16; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 17; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -271,7 +271,16 @@
   const hasHp = (c) => typeof c.maxHp === 'number' && c.maxHp > 0;
   const curHp = (c) => (typeof c.hp === 'number' ? c.hp : c.maxHp);
   const tempHp = (c) => (c.tempHp > 0 ? c.tempHp : 0);
-  const isBloodied = (c) => hpOn() && !!state.settings.bloodied && hasHp(c) && curHp(c) < c.maxHp / 2;
+  // Bloodied = below half HP. Per creature, the DM can keep it secret (hideBloodied):
+  // players then never see blood on it; DM screens show it faded as a reminder.
+  const isBloodied = (c) => hpOn() && !!state.settings.bloodied && hasHp(c) && curHp(c) < c.maxHp / 2
+    && (!!prefs.dm || !c.hideBloodied);
+  const bloodToggleShown = (c) => showHp() && !!state.settings.bloodied && canHaveHp(c);
+  function setBloodSecret(id, secret) {
+    store.update({ [`combatants/${id}/hideBloodied`]: secret || null });
+    const c = state.combatants[id];
+    if (c) toast(secret ? `Bloodied hidden from players for ${c.name}` : `Players can see when ${c.name} is bloodied`);
+  }
   // Damage uses up temporary HP first (5e rules); healing never restores temporary HP.
   function changeHp(id, delta) {
     const c = state.combatants[id];
@@ -395,6 +404,7 @@
     const obj = cleanObj({
       name: data.name, type: data.type, hidden: !!data.hidden,
       partyId: data.partyId || null, created: Date.now(),
+      hideBloodied: !!data.hideBloodied,
       maxHp: data.maxHp > 0 ? data.maxHp : null,
       hp: data.maxHp > 0 ? data.maxHp : null,
     });
@@ -438,6 +448,7 @@
     const obj = cleanObj({
       name: uniqueName(bumpName(c.name || 'Creature')), type: c.type, hidden: !!c.hidden, created: Date.now(),
       maxHp: hasHp(c) ? c.maxHp : null, hp: hasHp(c) ? c.maxHp : null, // copies start at full HP
+      hideBloodied: !!c.hideBloodied,
     });
     if (typeof c.init === 'number') {
       const ids = placedList().map((x) => x.id);
@@ -657,7 +668,7 @@
     const down = hasHp(c) && curHp(c) <= 0;
     return el('div', {
       class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
-        + `${isBloodied(c) ? ' bloodied' : ''}${down && showHp() ? ' down' : ''}`,
+        + `${isBloodied(c) ? ' bloodied' : ''}${isBloodied(c) && c.hideBloodied ? ' blood-private' : ''}${down && showHp() ? ' down' : ''}`,
       style: isBloodied(c) ? `--blood-img:${bloodImage(c.id)}` : null,
       dataset: { id: c.id },
     },
@@ -765,7 +776,9 @@
       cls: 'kp-modal',
       refresh: drawStatus,
       body: el('div', null, status, el('div', { class: 'muted small', style: 'margin:.3rem 0 .5rem' },
-        has ? 'Enter an amount, then Damage or Heal (or set temp / max HP). Damage uses temp HP first.' : 'Enter the creature\'s max HP.'), kp.el),
+        has ? 'Enter an amount, then Damage or Heal (or set temp / max HP). Damage uses temp HP first.' : 'Enter the creature\'s max HP.'), kp.el,
+        bloodToggleShown(c) && toggleRow('Keep bloodied secret', 'Players won’t see blood on this creature', !!c.hideBloodied,
+          (v) => setBloodSecret(id, v))),
       footer: has
         ? [
           el('button', { class: 'btn', title: 'Set max HP to this amount', onclick: () => actPos((n) => changeMaxHp(id, n)) }, 'Max'),
@@ -1100,8 +1113,12 @@
       placeholder: 'e.g. 7', value: prefill.maxHp ? String(prefill.maxHp) : '',
     });
     const hpField = field('Max HP', hpInput);
+    let bloodSecret = !!prefill.hideBloodied;
+    const bloodRow = toggleRow('Keep bloodied secret', 'Players won’t see blood on this creature', bloodSecret, (v) => { bloodSecret = v; });
+    const syncBloodRow = () => { bloodRow.style.display = bloodToggleShown({ type }) ? '' : 'none'; };
+    syncBloodRow();
     const syncHpField = () => { hpField.style.display = showHp() && canHaveHp({ type }) ? '' : 'none'; };
-    const typeSel = typePicker(type, (t) => { type = t; syncPartyRow(); syncHpField(); });
+    const typeSel = typePicker(type, (t) => { type = t; syncPartyRow(); syncHpField(); syncBloodRow(); });
     syncPartyRow();
     syncHpField();
 
@@ -1116,9 +1133,9 @@
         partyId = uid();
         store.update({ [`party/${partyId}`]: { name: nm, type } });
       }
-      await addCombatant({ name: nm, type, init: isNaN(n) ? null : n, hidden, partyId, maxHp: maxHp > 0 ? maxHp : null });
+      await addCombatant({ name: nm, type, init: isNaN(n) ? null : n, hidden, partyId, maxHp: maxHp > 0 ? maxHp : null, hideBloodied: bloodSecret && bloodToggleShown({ type }) });
       // "Add & another": same type, hidden flag and HP; name bumped (Goblin 1 → Goblin 2)
-      if (another) openAdd({ type, hidden, name: bumpName(nm), maxHp: maxHp > 0 ? maxHp : null });
+      if (another) openAdd({ type, hidden, name: bumpName(nm), maxHp: maxHp > 0 ? maxHp : null, hideBloodied: bloodSecret });
     };
     const kp = keypad(null, (v) => { initVal = v; }, () => submit(false));
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
@@ -1132,6 +1149,7 @@
           field('Name', name),
           field('Type', typeSel),
           hpField,
+          bloodRow,
           prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens until revealed', hidden, (v) => { hidden = v; }),
           partyRow),
         el('div', { class: 'add-right' },
@@ -1152,6 +1170,7 @@
     if (!c) return;
     let type = c.type || 'enemy';
     let hidden = !!c.hidden;
+    let bloodSecret = !!c.hideBloodied;
     const name = el('input', { class: 'input', value: c.name || '', maxlength: 40, autocomplete: 'off', enterkeyhint: 'done' });
     const hpEditable = showHp() && canHaveHp(c);
     const maxIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '1', value: hasHp(c) ? String(c.maxHp) : '' });
@@ -1164,6 +1183,7 @@
       if (nm && nm !== c.name) paths[`combatants/${id}/name`] = nm;
       if (type !== c.type) paths[`combatants/${id}/type`] = type;
       if (hidden !== !!c.hidden) paths[`combatants/${id}/hidden`] = hidden || null;
+      if (bloodSecret !== !!c.hideBloodied) paths[`combatants/${id}/hideBloodied`] = bloodSecret || null;
       if (hpEditable) {
         const mx = parseInt(maxIn.value, 10);
         let cur = parseInt(curIn.value, 10);
@@ -1195,6 +1215,7 @@
         field('Name', name),
         field('Type', typePicker(type, (t) => { type = t; })),
         prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens', hidden, (v) => { hidden = v; }),
+        bloodToggleShown(c) && toggleRow('Keep bloodied secret', 'Players won’t see blood on this creature', bloodSecret, (v) => { bloodSecret = v; }),
         hpEditable && el('div', { class: 'hp-edit-row' },
           field('Current HP', curIn), field('Max HP', maxIn), field('Temp HP', tmpIn)),
         field('Initiative',
@@ -1658,7 +1679,12 @@
         ? [el('button', { class: 'mini-btn dmg', title: 'Damage (Enter) — uses temp HP first', onclick: () => apply('dmg') }, '− Dmg'),
           el('button', { class: 'mini-btn heal', title: 'Heal', onclick: () => apply('heal') }, '+ Heal'),
           el('button', { class: 'mini-btn temp', title: 'Set temporary HP (0 clears)', onclick: () => apply('temp') }, 'Temp'),
-          el('button', { class: 'mini-btn', title: 'Set max HP', onclick: () => apply('max') }, 'Max')]
+          el('button', { class: 'mini-btn', title: 'Set max HP', onclick: () => apply('max') }, 'Max'),
+          bloodToggleShown(c) && el('button', {
+            class: 'mini-btn blood-toggle' + (c.hideBloodied ? ' secret' : ''),
+            title: c.hideBloodied ? 'Bloodied is secret — click to let players see it' : 'Players see when bloodied — click to keep it secret',
+            onclick: () => { setBloodSecret(c.id, !c.hideBloodied); },
+          }, c.hideBloodied ? '🩸 secret' : '🩸 shown')]
         : el('button', { class: 'mini-btn primary', onclick: () => apply('max') }, 'Set max'),
       el('button', { class: 'mini-btn', title: 'Close', onclick: done }, '✕'));
   }

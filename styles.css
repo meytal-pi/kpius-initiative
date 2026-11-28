@@ -488,3 +488,7 @@ body.dm .bottombar { border-top: 3px solid #8b5cf6; }
 .mini-hp-input::-webkit-inner-spin-button, .mini-hp-input::-webkit-outer-spin-button,
 .hp-input::-webkit-inner-spin-button, .hp-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .mini-hp-input { width: 4.8rem; }
+
+/* ---------- per-creature secret bloodied (DM sees it faded) ---------- */
+.row.blood-private::before { opacity: .35; }
+.mini-btn.blood-toggle.secret { background: #3b2a2a; color: #ffb4b4; border-color: #7a2c2c; }
