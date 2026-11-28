@@ -92,10 +92,10 @@ The green dot top-right = synced. Amber = reconnecting (changes are kept and sen
 | Enter initiative | Tap a name under *Needs initiative* → keypad → **Set & next ▶** jumps straight to the next player. |
 | Ties | The app asks who goes first (compare DEX / roll off). |
 | Add a monster mid-fight | **＋ Add** → name, type, initiative → it's slotted into the right place. **Add & another** pre-fills "Goblin 2". |
-| Hidden monster (DM) | In *Add*, switch **Hidden from players** on. To reveal it, click its purple **🙈 Hidden · Reveal** button (one click, with Undo). Also works in the mini view. |
+| Hidden monster (DM) | In *Add*, switch **Hidden from players** on. To reveal it, click its purple **🙈 Hidden · Reveal** button (one click, with Undo). Also works in the mini view. With turn tracking, hidden creatures never get **NOW** (so players can't spot a gap): the DM screen shows them as **NEXT** as a reminder, and **Next turn** skips over them. |
 | Player delays / readies | Drag the **⠿** handle to move them, or tap the name → **Move to end of round**. |
 | Change initiative | Tap the number. |
-| Conditions | Tap **✚** on a row. Tap a condition to toggle it. Custom text works too (e.g. "Hexed"). |
+| Conditions | Tap **✚** on a row. Tap a condition to toggle it. **Hex** asks which ability. Custom text works too; **Add & save ★** keeps it in the list for this table (remove via *Manage saved*). |
 | Turn tracking (optional) | **⚙ → Turn tracking**. Adds **Start combat / Next turn**, round counter, NOW/NEXT highlights and condition durations (count down at the end of that creature's turn). |
 | After a fight | **Encounter ▾ → Remove all except players** or **New encounter** (also clears players' initiative). |
 | Oops | Destructive actions show an **Undo** button for a few seconds. |

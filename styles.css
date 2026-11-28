@@ -414,3 +414,11 @@ body.dm .bottombar { border-top: 3px solid #8b5cf6; }
 .trash-icon { font-size: 2.2rem; margin-bottom: .4rem; }
 .trash-zone.active { background: rgba(183,28,28,.95); color: #fff; border-left-style: solid; width: 8rem; }
 .row.will-remove { opacity: .55; box-shadow: 0 0 0 3px #ef5350, 0 12px 30px rgba(0,0,0,.6); }
+/* ---------- saved conditions & choices (Hex) ---------- */
+.cond-opt.saved { border-style: dashed; border-color: #8a75d0; }
+.cond-opt.saved.on { border-style: solid; }
+.cond-opt.deleting { background: #4a1c1c; border-color: #b33a3a; color: #ffd6d6; border-style: solid; }
+.cond-opt.choosing { outline: 2px solid var(--accent); }
+.choice-box { background: var(--panel2); border: 1px solid var(--accent); border-radius: 12px; padding: .7rem .8rem; margin-bottom: .8rem; }
+.choice-prompt { font-weight: 700; margin-bottom: .5rem; }
+.choice-btn { min-width: 3.6rem; }

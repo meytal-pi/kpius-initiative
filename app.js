@@ -51,10 +51,14 @@
   const CONDITIONS = [
     'Blinded', 'Charmed', 'Deafened', 'Exhaustion', 'Frightened', 'Grappled',
     'Incapacitated', 'Invisible', 'Paralyzed', 'Petrified', 'Poisoned', 'Prone',
-    'Restrained', 'Stunned', 'Unconscious', 'Concentrating',
+    'Restrained', 'Stunned', 'Unconscious', 'Concentrating', 'Hex',
   ];
+  // Conditions that ask for an extra choice when added.
+  const CONDITION_CHOICES = {
+    Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
+  };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 11; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 12; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -239,6 +243,7 @@
       settings: Object.assign({ turnTracking: false }, raw.settings),
       turn: Object.assign({ active: false, round: 1, currentId: null }, raw.turn),
       meta: raw.meta || {},
+      savedConditions: raw.savedConditions || {},
     };
   }
 
@@ -374,8 +379,9 @@
       if (state.turn.active && state.turn.currentId === id) {
         const list = placedList();
         const i = list.findIndex((x) => x.id === id);
-        const nx = list[i + 1] || list[0];
-        paths['turn/currentId'] = nx && nx.id !== id ? nx.id : null;
+        const s = stepForward(list, i);
+        paths['turn/currentId'] = list[s.n] && list[s.n].id !== id ? list[s.n].id : null;
+        if (s.wraps) paths['turn/round'] = (state.turn.round || 1) + s.wraps;
       }
       store.update(paths);
     });
@@ -409,17 +415,14 @@
     if (newIds.join() === oldIds.join()) return;
     const paths = orderPaths(newIds);
     if (combatActive() && state.turn.currentId === movedId && oldIds.length > 1) {
-      const i = oldIds.indexOf(movedId);
-      let nextId = oldIds[i + 1];
-      let round = state.turn.round || 1;
-      if (!nextId) { nextId = oldIds[0]; round++; }
+      const oldList = placedList();
+      const s = stepForward(oldList, oldIds.indexOf(movedId)); // next in the ORIGINAL order, skipping hidden
+      const nextId = oldList[s.n].id;
       paths['turn/currentId'] = nextId;
-      paths['turn/round'] = round;
+      paths['turn/round'] = (state.turn.round || 1) + s.wraps;
       const moved = state.combatants[movedId];
       const next = state.combatants[nextId];
-      if (moved && next) {
-        toast(`${moved.name} delays — ${isVisible(Object.assign({}, next)) ? next.name : 'next creature'}'s turn`);
-      }
+      if (moved && next && nextId !== movedId) toast(`${moved.name} delays — ${next.name}'s turn`);
     }
     store.update(paths);
   }
@@ -468,7 +471,11 @@
       const paths = {};
       for (const c of allCombatants()) {
         if (!isPartyMember(c)) paths[`combatants/${c.id}`] = null;
-        else { paths[`combatants/${c.id}/init`] = null; paths[`combatants/${c.id}/order`] = null; }
+        else {
+          paths[`combatants/${c.id}/init`] = null;
+          paths[`combatants/${c.id}/order`] = null;
+          paths[`combatants/${c.id}/conditions`] = null;
+        }
       }
       paths.turn = { active: false, round: 1 };
       store.update(paths);
@@ -497,10 +504,50 @@
   }
 
   // ---------- turn tracking ----------
+  // Hidden creatures never get a "NOW" turn (that would give them away on the players'
+  // screen). The DM screen shows them as NEXT as a reminder; advancing skips over them.
+  function stepForward(list, idx) {
+    let n = idx;
+    let wraps = 0;
+    const skipped = [];
+    for (let k = 0; k < list.length; k++) {
+      n++;
+      if (n >= list.length) { n = 0; wraps++; }
+      if (!list[n].hidden) return { n, wraps, skipped };
+      skipped.push(list[n]);
+    }
+    // everyone is hidden → plain next
+    n = idx + 1; wraps = 0;
+    if (n >= list.length) { n = 0; wraps = 1; }
+    return { n, wraps, skipped: [] };
+  }
+  function stepBack(list, idx) {
+    let n = idx;
+    let wraps = 0;
+    for (let k = 0; k < list.length; k++) {
+      n--;
+      if (n < 0) { n = list.length - 1; wraps++; }
+      if (!list[n].hidden) return { n, wraps };
+    }
+    n = idx - 1; wraps = 0;
+    if (n < 0) { n = list.length - 1; wraps = 1; }
+    return { n, wraps };
+  }
+  // Count down condition durations at the end of a creature's turn.
+  function tickConditions(c, paths, ended) {
+    for (const [cid, cd] of Object.entries(c.conditions || {})) {
+      if (cd.rounds > 0) {
+        const r = cd.rounds - 1;
+        if (r <= 0) { paths[`combatants/${c.id}/conditions/${cid}`] = null; ended.push({ cond: condText(cd), c }); }
+        else paths[`combatants/${c.id}/conditions/${cid}/rounds`] = r;
+      }
+    }
+  }
+
   function startCombat() {
     const list = placedList();
     if (!list.length) { toast('Enter some initiative first'); return; }
-    store.update({ turn: { active: true, round: 1, currentId: list[0].id } });
+    store.update({ turn: { active: true, round: 1, currentId: list[stepForward(list, -1).n].id } });
   }
   function endCombat() {
     store.update({ turn: { active: false, round: 1 } });
@@ -514,36 +561,29 @@
     const t = state.turn;
     const idx = list.findIndex((c) => c.id === t.currentId);
     if (!t.active || idx === -1) {
-      store.update({ turn: { active: true, round: t.active ? t.round || 1 : 1, currentId: list[0].id } });
+      store.update({ turn: { active: true, round: t.active ? t.round || 1 : 1, currentId: list[stepForward(list, -1).n].id } });
       return;
     }
     const paths = {};
-    const cur = list[idx];
     const ended = [];
-    for (const [cid, cd] of Object.entries(cur.conditions)) {
-      if (cd.rounds > 0) {
-        const r = cd.rounds - 1;
-        if (r <= 0) { paths[`combatants/${cur.id}/conditions/${cid}`] = null; ended.push(cd.name); }
-        else paths[`combatants/${cur.id}/conditions/${cid}/rounds`] = r;
-      }
-    }
-    let n = idx + 1;
-    let round = t.round || 1;
-    if (n >= list.length) { n = 0; round++; }
-    paths['turn/currentId'] = list[n].id;
-    paths['turn/round'] = round;
+    tickConditions(list[idx], paths, ended);
+    const s = stepForward(list, idx);
+    s.skipped.forEach((c) => tickConditions(c, paths, ended)); // hidden creatures' turns pass too
+    paths['turn/currentId'] = list[s.n].id;
+    paths['turn/round'] = (t.round || 1) + s.wraps;
     store.update(paths);
-    if (ended.length) toast(`${ended.join(', ')} ended on ${cur.name}`);
+    const shown = ended.filter((e) => isVisible(e.c));
+    if (shown.length) toast(shown.map((e) => `${e.cond} ended on ${e.c.name}`).join(' · '));
   }
   function prevTurn() {
     const list = placedList();
     if (!list.length || !state.turn.active) return;
     const idx = list.findIndex((c) => c.id === state.turn.currentId);
-    let n = idx - 1;
-    let round = state.turn.round || 1;
-    if (idx === -1) n = 0;
-    else if (n < 0) { if (round <= 1) return; n = list.length - 1; round--; }
-    store.update({ 'turn/currentId': list[n].id, 'turn/round': round });
+    if (idx === -1) { store.update({ 'turn/currentId': list[stepForward(list, -1).n].id }); return; }
+    const s = stepBack(list, idx);
+    const round = (state.turn.round || 1) - s.wraps;
+    if (round < 1) return;
+    store.update({ 'turn/currentId': list[s.n].id, 'turn/round': round });
   }
 
   // ================================================================
@@ -553,7 +593,7 @@
   let renderQueued = false;
 
   function condText(cd) {
-    return cd.name + (cd.level ? ' ' + cd.level : '');
+    return cd.name + (cd.detail ? ` (${cd.detail})` : '') + (cd.level ? ' ' + cd.level : '');
   }
   function condChips(c, onclick) {
     return Object.entries(c.conditions).map(([cid, cd]) =>
@@ -645,10 +685,22 @@
     // keep current turn in view
     if (ti.current) {
       const row = $(`#orderList .row[data-id="${ti.current}"]`);
-      if (row && lastScrolledTo !== ti.current) { row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); lastScrolledTo = ti.current; }
+      if (row && lastScrolledTo !== ti.current) { centerInView($('#main'), row, lastScrolledTo !== null); lastScrolledTo = ti.current; }
     }
   }
   let lastScrolledTo = null;
+
+  // Scroll so `row` sits in the middle of `container`. Near the top/bottom of the list the
+  // scroll position is clamped, so the row moves toward the edge instead.
+  function centerInView(container, row, smooth) {
+    const c = container.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    const max = container.scrollHeight - container.clientHeight;
+    const target = Math.max(0, Math.min(max, container.scrollTop + (r.top - c.top) - (c.height - r.height) / 2));
+    if (Math.abs(target - container.scrollTop) < 2) return;
+    try { container.scrollTo({ top: target, behavior: smooth ? 'smooth' : 'auto' }); }
+    catch (e) { container.scrollTop = target; }
+  }
 
   // ================================================================
   //  Drag & drop (pointer events: works for mouse and touch)
@@ -988,25 +1040,45 @@
   function openConditions(id) {
     if (!state.combatants[id]) return;
     let duration = 0;
+    let pendingChoice = null; // condition name waiting for its extra choice (e.g. Hex → ability)
+    let manageSaved = false;
     const applied = el('div', { class: 'applied' });
     const grid = el('div', { class: 'cond-grid' });
+    const choiceBox = el('div', { class: 'choice-box hidden' });
     const durBox = el('div', { class: 'dur-box' });
-    const custom = el('input', { class: 'input', placeholder: 'Custom (e.g. Hexed, Blessed)', maxlength: 30, enterkeyhint: 'done' });
+    const manageBtn = el('button', { class: 'btn small' });
+    const custom = el('input', { class: 'input', placeholder: 'Custom (e.g. Blessed, Marked)', maxlength: 30, enterkeyhint: 'done' });
     const fmtRounds = (r) => (r > 0 ? `${r} rnd` : '∞');
     const base = `combatants/${id}/conditions`;
 
-    const add = (nm) => {
+    const add = (nm, detail) => {
       nm = nm.trim();
       if (!nm) return;
       store.update({
         [`${base}/${uid()}`]: cleanObj({
           name: nm,
+          detail: detail || null,
           rounds: trackingOn() && duration > 0 ? duration : null,
           level: nm === 'Exhaustion' ? 1 : null,
         }),
       });
     };
-    custom.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(custom.value); custom.value = ''; } });
+    const savedList = () => Object.entries(state.savedConditions)
+      .sort((a, b) => (a[1].name || '').localeCompare(b[1].name || ''));
+    const isKnown = (nm) => CONDITIONS.some((x) => x.toLowerCase() === nm.toLowerCase())
+      || savedList().some(([, s]) => (s.name || '').toLowerCase() === nm.toLowerCase());
+    const addCustom = (save) => {
+      const nm = custom.value.trim();
+      if (!nm) { custom.focus(); return; }
+      add(nm);
+      if (save && !isKnown(nm)) {
+        store.update({ [`savedConditions/${uid()}`]: { name: nm } });
+        toast(`“${nm}” saved to the condition list`);
+      }
+      custom.value = '';
+    };
+    custom.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(false); } });
+    manageBtn.addEventListener('click', () => { manageSaved = !manageSaved; refresh(); });
 
     function refresh() {
       const c = state.combatants[id];
@@ -1015,18 +1087,52 @@
       fill(applied,
         conds.length ? null : el('div', { class: 'muted small' }, 'No conditions.'),
         conds.map(([cid, cd]) => el('div', { class: 'applied-row' },
-          el('span', { class: 'chip' + (cd.name === 'Concentrating' ? ' chip-conc' : '') }, cd.name),
+          el('span', { class: 'chip' + (cd.name === 'Concentrating' ? ' chip-conc' : '') }, condText(Object.assign({}, cd, { level: null }))),
           cd.name === 'Exhaustion' && stepper(cd.level || 1, (v) => 'Lvl ' + v,
             (v) => store.update({ [`${base}/${cid}/level`]: v }), 1, 6),
           trackingOn() && stepper(cd.rounds || 0, fmtRounds,
             (v) => store.update({ [`${base}/${cid}/rounds`]: v > 0 ? v : null })),
           el('span', { class: 'spacer' }),
           el('button', { class: 'icon-btn', title: 'Remove', onclick: () => store.update({ [`${base}/${cid}`]: null }) }, '✕'))));
+
       const have = new Map(conds.map(([cid, cd]) => [cd.name, cid]));
-      grid.replaceChildren(...CONDITIONS.map((nm) => el('button', {
-        class: 'cond-opt' + (have.has(nm) ? ' on' : ''), type: 'button',
-        onclick: () => (have.has(nm) ? store.update({ [`${base}/${have.get(nm)}`]: null }) : add(nm)),
-      }, nm)));
+      const toggle = (nm) => {
+        if (have.has(nm)) { store.update({ [`${base}/${have.get(nm)}`]: null }); return; }
+        if (CONDITION_CHOICES[nm]) { pendingChoice = pendingChoice === nm ? null : nm; refresh(); return; }
+        add(nm);
+      };
+      const saved = savedList();
+      fill(grid,
+        CONDITIONS.map((nm) => el('button', {
+          class: 'cond-opt' + (have.has(nm) ? ' on' : '') + (pendingChoice === nm ? ' choosing' : ''), type: 'button',
+          onclick: () => toggle(nm),
+        }, nm)),
+        saved.map(([sid, s]) => el('button', {
+          class: 'cond-opt saved' + (have.has(s.name) && !manageSaved ? ' on' : '') + (manageSaved ? ' deleting' : ''), type: 'button',
+          title: manageSaved ? 'Delete from saved list' : 'Saved condition',
+          onclick: () => {
+            if (!manageSaved) { toggle(s.name); return; }
+            store.update({ [`savedConditions/${sid}`]: null });
+            toast(`Removed “${s.name}” from saved conditions`, {
+              action: 'Undo', onAction: () => store.update({ [`savedConditions/${sid}`]: { name: s.name } }),
+            });
+          },
+        }, manageSaved ? '✕ ' + s.name : '★ ' + s.name)));
+
+      const ch = pendingChoice && CONDITION_CHOICES[pendingChoice];
+      choiceBox.classList.toggle('hidden', !ch);
+      fill(choiceBox, ch && [
+        el('div', { class: 'choice-prompt' }, ch.prompt),
+        el('div', { class: 'inline' },
+          ch.choices.map((opt) => el('button', {
+            class: 'btn choice-btn', type: 'button',
+            onclick: () => { const nm = pendingChoice; pendingChoice = null; add(nm, opt); refresh(); },
+          }, opt)),
+          el('button', { class: 'btn small', type: 'button', onclick: () => { pendingChoice = null; refresh(); } }, 'Cancel')),
+      ]);
+
+      manageBtn.classList.toggle('hidden', !saved.length);
+      manageBtn.textContent = manageSaved ? 'Done managing' : `Manage saved (${saved.length})`;
       fill(durBox, trackingOn()
         ? el('div', { class: 'inline' }, el('span', { class: 'muted' }, 'Duration for new conditions:'),
           stepper(duration, fmtRounds, (v) => { duration = v; refresh(); }))
@@ -1039,9 +1145,11 @@
       cls: 'wide',
       refresh,
       body: el('div', null,
-        applied, durBox, grid,
+        applied, durBox, grid, choiceBox,
         el('div', { class: 'inline' }, custom,
-          el('button', { class: 'btn', onclick: () => { add(custom.value); custom.value = ''; } }, 'Add')),
+          el('button', { class: 'btn', onclick: () => addCustom(false) }, 'Add'),
+          el('button', { class: 'btn', title: 'Add, and keep it in the list for next time', onclick: () => addCustom(true) }, 'Add & save ★')),
+        el('div', { class: 'inline', style: 'margin-top:.5rem' }, manageBtn),
         trackingOn() && el('p', { class: 'muted small' }, 'Durations count down at the end of this creature\'s turn.')),
       footer: [el('button', { class: 'btn primary', onclick: () => closeModal() }, 'Done')],
     });
@@ -1354,7 +1462,7 @@
       if (!root) continue;
       root.replaceChildren(miniContent());
       const cur = root.querySelector('.mini-row.current');
-      if (cur) cur.scrollIntoView({ block: 'nearest' });
+      if (cur) centerInView(root.querySelector('.mini-list'), cur, false);
     }
   }
 
