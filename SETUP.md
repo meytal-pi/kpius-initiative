@@ -101,6 +101,7 @@ The green dot top-right = synced. Amber = reconnecting (changes are kept and sen
 | Oops | Destructive actions show an **Undo** button for a few seconds. |
 | Several groups / parties | Tap the **🗂 table name** at the top. Give the table a name, switch to another table this device has used, or join/create one with a new code. Each table keeps its own party and initiative. Switch **each device** separately. |
 | Screen turning off | **⚙ → Keep screen awake** (on by default on tablets). Only while the app is open — the tablet's normal sleep settings aren't changed. |
+| HP (optional) | **⚙ → HP tracking** (per table). DM screens get an HP button on enemies/NPCs/allies: enter an amount → **Damage** or **Heal**. Set max HP when adding (*Add & another* keeps it). In the mini view, click the HP → type → **Enter** = damage. Options: **Remove at 0 HP**, and **Show "bloodied"** (blood on creatures below half HP, visible to players — never the numbers). |
 | Edit / duplicate / remove | Tap the name. |
 
 Keyboard on PC: **A** = add · **N / →** = next turn · **P / ←** = previous turn · numbers + **Enter** in the keypad.

@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 12; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 13; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -240,7 +240,7 @@
     return {
       combatants: raw.combatants || {},
       party: raw.party || {},
-      settings: Object.assign({ turnTracking: false }, raw.settings),
+      settings: Object.assign({ turnTracking: false, hpTracking: false, hpAutoRemove: false, bloodied: false }, raw.settings),
       turn: Object.assign({ active: false, round: 1, currentId: null }, raw.turn),
       meta: raw.meta || {},
       savedConditions: raw.savedConditions || {},
@@ -263,6 +263,28 @@
   }
   const isVisible = (c) => prefs.dm || !c.hidden;
   const trackingOn = () => !!state.settings.turnTracking;
+
+  // ---------- HP (optional, table setting) ----------
+  const hpOn = () => !!state.settings.hpTracking;
+  const showHp = () => hpOn() && !!prefs.dm; // numbers are DM-only
+  const canHaveHp = (c) => c.type !== 'pc' && c.type !== 'other';
+  const hasHp = (c) => typeof c.maxHp === 'number' && c.maxHp > 0;
+  const curHp = (c) => (typeof c.hp === 'number' ? c.hp : c.maxHp);
+  const isBloodied = (c) => hpOn() && !!state.settings.bloodied && hasHp(c) && curHp(c) < c.maxHp / 2;
+  function changeHp(id, delta) {
+    const c = state.combatants[id];
+    if (!c || !hasHp(c)) return;
+    const hp = Math.max(0, Math.min(c.maxHp, curHp(c) + delta));
+    if (hp <= 0 && state.settings.hpAutoRemove) {
+      removeCombatant(id, `${c.name} dropped to 0 HP — removed`);
+      return;
+    }
+    store.update({ [`combatants/${id}/hp`]: hp });
+  }
+  function setMaxHp(id, max) {
+    if (!(max > 0)) return;
+    store.update({ [`combatants/${id}/maxHp`]: max, [`combatants/${id}/hp`]: max });
+  }
   const combatActive = () => trackingOn() && !!state.turn.active;
   const isPartyMember = (c) => c.type === 'pc' || !!c.partyId;
 
@@ -353,6 +375,8 @@
     const obj = cleanObj({
       name: data.name, type: data.type, hidden: !!data.hidden,
       partyId: data.partyId || null, created: Date.now(),
+      maxHp: data.maxHp > 0 ? data.maxHp : null,
+      hp: data.maxHp > 0 ? data.maxHp : null,
     });
     if (typeof data.init === 'number' && !isNaN(data.init)) {
       const list = placedList();
@@ -371,10 +395,10 @@
     return id;
   }
 
-  function removeCombatant(id) {
+  function removeCombatant(id, label) {
     const c = state.combatants[id];
     if (!c) return;
-    undoable(`Removed ${c.name}`, () => {
+    undoable(label || `Removed ${c.name}`, () => {
       const paths = { [`combatants/${id}`]: null };
       if (state.turn.active && state.turn.currentId === id) {
         const list = placedList();
@@ -391,7 +415,10 @@
     const c = state.combatants[id];
     if (!c) return;
     const newId = uid();
-    const obj = cleanObj({ name: uniqueName(bumpName(c.name || 'Creature')), type: c.type, hidden: !!c.hidden, created: Date.now() });
+    const obj = cleanObj({
+      name: uniqueName(bumpName(c.name || 'Creature')), type: c.type, hidden: !!c.hidden, created: Date.now(),
+      maxHp: hasHp(c) ? c.maxHp : null, hp: hasHp(c) ? c.maxHp : null, // copies start at full HP
+    });
     if (typeof c.init === 'number') {
       const ids = placedList().map((x) => x.id);
       const idx = ids.indexOf(id) + 1;
@@ -607,8 +634,10 @@
     const isCur = ti.current === c.id;
     const isNext = ti.next === c.id;
     const openCond = (e) => { e.stopPropagation(); openConditions(c.id); };
+    const down = hasHp(c) && curHp(c) <= 0;
     return el('div', {
-      class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`,
+      class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
+        + `${isBloodied(c) ? ' bloodied' : ''}${down && showHp() ? ' down' : ''}`,
       dataset: { id: c.id },
     },
     el('div', { class: 'handle', title: 'Drag to reorder', onpointerdown: (e) => startDrag(e, c.id) }, '⠿'),
@@ -620,7 +649,62 @@
         isCur && el('span', { class: 'tag now-tag' }, 'NOW'),
         isNext && el('span', { class: 'tag next-tag' }, 'NEXT')),
       Object.keys(c.conditions).length > 0 && el('div', { class: 'conds' }, condChips(c, openCond))),
+    showHp() && canHaveHp(c)
+      ? hpButton(c)
+      : el('span'),
     el('button', { class: 'cond-btn', title: 'Conditions', onclick: openCond }, '✚'));
+  }
+
+  function hpButton(c) {
+    const has = hasHp(c);
+    const pct = has ? Math.max(0, curHp(c)) / c.maxHp : 0;
+    return el('button', {
+      class: 'hp-btn' + (has ? '' : ' empty') + (has && pct < 0.5 ? ' low' : '') + (has && pct <= 0 ? ' zero' : ''),
+      title: has ? 'Damage / heal' : 'Set HP',
+      onclick: (e) => { e.stopPropagation(); openHp(c.id); },
+    },
+    has
+      ? [el('span', { class: 'hp-num' }, (curHp(c) <= 0 ? '💀 ' : '❤ ') + curHp(c), el('span', { class: 'hp-max' }, '/' + c.maxHp)),
+        el('span', { class: 'hp-bar' }, el('span', { class: 'hp-fill', style: `width:${Math.round(pct * 100)}%` }))]
+      : '❤ +HP');
+  }
+
+  // ---------- HP dialog (main window) ----------
+  function openHp(id) {
+    const c = state.combatants[id];
+    if (!c) return;
+    let val = '';
+    const status = el('div', { class: 'hp-status' });
+    const drawStatus = () => {
+      const cc = state.combatants[id];
+      if (!cc) { closeModal(); return; }
+      fill(status, hasHp(cc)
+        ? [el('span', { class: 'hp-big' }, String(curHp(cc))), el('span', { class: 'muted' }, ' / ' + cc.maxHp + ' HP')]
+        : el('span', { class: 'muted' }, 'No HP set yet — enter max HP below.'));
+    };
+    const amount = () => parseInt(val, 10);
+    const act = (fn) => { const n = amount(); if (!(n > 0)) return; fn(n); closeModal(); };
+    const kp = keypad(null, (v) => { val = v.replace('-', ''); }, () => act((n) => (hasHp(state.combatants[id]) ? changeHp(id, -n) : setMaxHp(id, n))));
+    const has = hasHp(c);
+    const m = openModal({
+      title: typedTitle(c, 'HP'),
+      cls: 'kp-modal',
+      refresh: drawStatus,
+      body: el('div', null, status, el('div', { class: 'muted small', style: 'margin:.3rem 0 .5rem' },
+        has ? 'Enter an amount, then Damage or Heal.' : 'Enter the creature\'s max HP.'), kp.el),
+      footer: has
+        ? [
+          el('button', { class: 'btn', onclick: () => act((n) => setMaxHp(id, n)) }, 'Set max'),
+          el('button', { class: 'btn heal', onclick: () => act((n) => changeHp(id, n)) }, '＋ Heal'),
+          el('button', { class: 'btn dmg', onclick: () => act((n) => changeHp(id, -n)) }, '− Damage'),
+        ]
+        : [
+          el('button', { class: 'btn', onclick: () => closeModal() }, 'Cancel'),
+          el('button', { class: 'btn primary', onclick: () => act((n) => setMaxHp(id, n)) }, 'Set max HP'),
+        ],
+    });
+    m.keydown = kp.keydown;
+    drawStatus();
   }
 
   function revealButton(id, small) {
@@ -935,24 +1019,35 @@
     });
     const partyRow = toggleRow('Save to party', 'Remember for future sessions', false, (v) => { saveParty = v; });
     const syncPartyRow = () => { partyRow.style.display = type === 'pc' || type === 'ally' ? '' : 'none'; };
-    const typeSel = typePicker(type, (t) => { type = t; syncPartyRow(); });
+    // Max HP (DM screens with HP tracking on; not for players' characters)
+    const hpInput = el('input', {
+      class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '1', max: '9999',
+      placeholder: 'e.g. 7', value: prefill.maxHp ? String(prefill.maxHp) : '',
+    });
+    const hpField = field('Max HP', hpInput);
+    const syncHpField = () => { hpField.style.display = showHp() && canHaveHp({ type }) ? '' : 'none'; };
+    const typeSel = typePicker(type, (t) => { type = t; syncPartyRow(); syncHpField(); });
     syncPartyRow();
+    syncHpField();
 
     const submit = async (another) => {
       const nm = name.value.trim();
       if (!nm) { name.focus(); name.classList.remove('shake'); void name.offsetWidth; name.classList.add('shake'); return; }
       const n = parseInt(initVal, 10);
+      const maxHp = showHp() && canHaveHp({ type }) ? parseInt(hpInput.value, 10) : NaN;
       closeModal();
       let partyId = null;
       if (saveParty && (type === 'pc' || type === 'ally')) {
         partyId = uid();
         store.update({ [`party/${partyId}`]: { name: nm, type } });
       }
-      await addCombatant({ name: nm, type, init: isNaN(n) ? null : n, hidden, partyId });
-      if (another) openAdd({ type, hidden, name: bumpName(nm) });
+      await addCombatant({ name: nm, type, init: isNaN(n) ? null : n, hidden, partyId, maxHp: maxHp > 0 ? maxHp : null });
+      // "Add & another": same type, hidden flag and HP; name bumped (Goblin 1 → Goblin 2)
+      if (another) openAdd({ type, hidden, name: bumpName(nm), maxHp: maxHp > 0 ? maxHp : null });
     };
     const kp = keypad(null, (v) => { initVal = v; }, () => submit(false));
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
+    hpInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); hpInput.blur(); } });
 
     const m = openModal({
       title: 'Add combatant',
@@ -961,6 +1056,7 @@
         el('div', { class: 'add-left' },
           field('Name', name),
           field('Type', typeSel),
+          hpField,
           prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens until revealed', hidden, (v) => { hidden = v; }),
           partyRow),
         el('div', { class: 'add-right' },
@@ -982,6 +1078,9 @@
     let type = c.type || 'enemy';
     let hidden = !!c.hidden;
     const name = el('input', { class: 'input', value: c.name || '', maxlength: 40, autocomplete: 'off', enterkeyhint: 'done' });
+    const hpEditable = showHp() && canHaveHp(c);
+    const maxIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '1', value: hasHp(c) ? String(c.maxHp) : '' });
+    const curIn = el('input', { class: 'input hp-input', type: 'number', inputmode: 'numeric', min: '0', value: hasHp(c) ? String(curHp(c)) : '' });
     const save = () => {
       if (!state.combatants[id]) { closeModal(); return; }
       const nm = name.value.trim();
@@ -989,6 +1088,19 @@
       if (nm && nm !== c.name) paths[`combatants/${id}/name`] = nm;
       if (type !== c.type) paths[`combatants/${id}/type`] = type;
       if (hidden !== !!c.hidden) paths[`combatants/${id}/hidden`] = hidden || null;
+      if (hpEditable) {
+        const mx = parseInt(maxIn.value, 10);
+        let cur = parseInt(curIn.value, 10);
+        if (mx > 0) {
+          if (isNaN(cur) || !hasHp(c)) cur = mx;
+          cur = Math.max(0, Math.min(mx, cur));
+          if (mx !== c.maxHp) paths[`combatants/${id}/maxHp`] = mx;
+          if (cur !== curHp(c)) paths[`combatants/${id}/hp`] = cur;
+        } else if (!maxIn.value.trim() && hasHp(c)) {
+          paths[`combatants/${id}/maxHp`] = null;
+          paths[`combatants/${id}/hp`] = null;
+        }
+      }
       if (Object.keys(paths).length) store.update(paths);
       closeModal();
     };
@@ -1004,6 +1116,8 @@
         field('Name', name),
         field('Type', typePicker(type, (t) => { type = t; })),
         prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens', hidden, (v) => { hidden = v; }),
+        hpEditable && el('div', { class: 'hp-edit-row' },
+          field('Current HP', curIn), field('Max HP', maxIn)),
         field('Initiative',
           el('div', { class: 'inline' },
             el('span', { class: 'big-num' }, hasInit ? String(c.init) : 'not set'),
@@ -1385,6 +1499,13 @@
         el('h4', null, 'Table (shared by all devices)'),
         toggleRow('Turn tracking', 'Highlight current & next, round counter, condition durations', trackingOn(),
           (v) => store.update({ 'settings/turnTracking': v })),
+        toggleRow('HP tracking', 'DM screens can track HP of enemies & NPCs. Players never see the numbers.', hpOn(),
+          (v) => { store.update({ 'settings/hpTracking': v }); openSettings(); }),
+        hpOn() && el('div', { class: 'sub-settings' },
+          toggleRow('Remove at 0 HP', 'Creatures are removed automatically when they drop to 0 (with Undo)',
+            !!state.settings.hpAutoRemove, (v) => store.update({ 'settings/hpAutoRemove': v })),
+          toggleRow('Show “bloodied” to players', 'Blood appears on creatures below half HP',
+            !!state.settings.bloodied, (v) => store.update({ 'settings/bloodied': v }))),
         el('h4', null, 'This device'),
         field('Who uses this device?', roleButtons(() => openSettings())),
         toggleRow('Keep screen awake', 'Stops the screen from turning off while this app is open', prefs.awake, (v) => {
@@ -1427,6 +1548,35 @@
   // ================================================================
   let pipWin = null;
   const pipSupported = 'documentPictureInPicture' in window;
+  let miniHpEdit = null; // id of the creature whose HP editor is open in the mini view
+  let miniHpVal = '';
+
+  function miniHpEditor(c) {
+    const has = hasHp(c);
+    const input = el('input', {
+      class: 'mini-hp-input', type: 'number', inputmode: 'numeric', min: '1',
+      placeholder: has ? 'amount' : 'max HP', value: miniHpVal,
+    });
+    const done = () => { miniHpEdit = null; miniHpVal = ''; renderMini(); };
+    const apply = (sign) => {
+      const n = parseInt(input.value, 10);
+      if (!(n > 0)) { input.focus(); return; }
+      if (!hasHp(state.combatants[c.id] || {})) setMaxHp(c.id, n);
+      else changeHp(c.id, sign * n);
+      done();
+    };
+    input.addEventListener('input', () => { miniHpVal = input.value; });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); apply(-1); } // Enter = damage (most common)
+      else if (e.key === 'Escape') { e.preventDefault(); done(); }
+    });
+    return el('div', { class: 'mini-hp-editor' }, input,
+      has
+        ? [el('button', { class: 'mini-btn dmg', title: 'Damage (Enter)', onclick: () => apply(-1) }, '− Dmg'),
+          el('button', { class: 'mini-btn heal', title: 'Heal', onclick: () => apply(1) }, '+ Heal')]
+        : el('button', { class: 'mini-btn primary', onclick: () => apply(1) }, 'Set'),
+      el('button', { class: 'mini-btn', title: 'Close', onclick: done }, '✕'));
+  }
 
   function miniContent() {
     const placed = placedList();
@@ -1441,15 +1591,22 @@
         active && el('button', { class: 'mini-btn', title: 'Previous turn', onclick: prevTurn }, '◀'),
         active && el('button', { class: 'mini-btn primary', title: 'Next turn', onclick: nextTurn }, 'Next ▶'),
         trackingOn() && !state.turn.active && vis.length > 0 && el('button', { class: 'mini-btn primary', onclick: startCombat }, 'Start')),
-      el('div', { class: 'mini-list' }, vis.map((c) => el('div', {
-        class: `mini-row t-${c.type}${ti.current === c.id ? ' current' : ''}${ti.next === c.id ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`,
+      el('div', { class: 'mini-list' }, vis.map((c) => [el('div', {
+        class: `mini-row t-${c.type}${ti.current === c.id ? ' current' : ''}${ti.next === c.id ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
+          + `${isBloodied(c) ? ' bloodied' : ''}`,
         dataset: { id: c.id },
       },
       el('span', { class: 'mini-init' }, String(c.init)),
       el('span', { class: 'mini-name' }, c.name),
       c.hidden && el('button', { class: 'mini-reveal', title: 'Reveal to players', onclick: () => revealCombatant(c.id) }, '🙈 Reveal'),
       el('span', { class: 'mini-conds' }, Object.values(c.conditions).map((cd) =>
-        el('span', { class: 'mini-chip' }, condText(cd) + (cd.rounds > 0 ? ` ${cd.rounds}` : ''))))))),
+        el('span', { class: 'mini-chip' }, condText(cd) + (cd.rounds > 0 ? ` ${cd.rounds}` : '')))),
+      showHp() && canHaveHp(c) && el('button', {
+        class: 'mini-hp' + (hasHp(c) && curHp(c) < c.maxHp / 2 ? ' low' : '') + (miniHpEdit === c.id ? ' open' : ''),
+        title: 'Damage / heal',
+        onclick: () => { miniHpEdit = miniHpEdit === c.id ? null : c.id; miniHpVal = ''; renderMini(); },
+      }, hasHp(c) ? `${curHp(c) <= 0 ? '💀' : '❤'} ${curHp(c)}/${c.maxHp}` : '❤ +HP')),
+      miniHpEdit === c.id && miniHpEditor(c)])),
       pendingCount > 0 && el('div', { class: 'mini-note' }, `${pendingCount} waiting for initiative`),
       !vis.length && !pendingCount && el('div', { class: 'mini-note' }, 'No combatants yet'));
   }
@@ -1463,6 +1620,14 @@
       root.replaceChildren(miniContent());
       const cur = root.querySelector('.mini-row.current');
       if (cur) centerInView(root.querySelector('.mini-list'), cur, false);
+      const hpIn = root.querySelector('.mini-hp-input');
+      if (hpIn) {
+        const editor = hpIn.parentNode;
+        if (!cur || editor.getBoundingClientRect().bottom > root.querySelector('.mini-list').getBoundingClientRect().bottom) {
+          editor.scrollIntoView({ block: 'nearest' });
+        }
+        hpIn.focus();
+      }
     }
   }
 
