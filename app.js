@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 17; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 18; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -272,9 +272,9 @@
   const curHp = (c) => (typeof c.hp === 'number' ? c.hp : c.maxHp);
   const tempHp = (c) => (c.tempHp > 0 ? c.tempHp : 0);
   // Bloodied = below half HP. Per creature, the DM can keep it secret (hideBloodied):
-  // players then never see blood on it; DM screens show it faded as a reminder.
+  // then no screen shows blood on it.
   const isBloodied = (c) => hpOn() && !!state.settings.bloodied && hasHp(c) && curHp(c) < c.maxHp / 2
-    && (!!prefs.dm || !c.hideBloodied);
+    && !c.hideBloodied;
   const bloodToggleShown = (c) => showHp() && !!state.settings.bloodied && canHaveHp(c);
   function setBloodSecret(id, secret) {
     store.update({ [`combatants/${id}/hideBloodied`]: secret || null });
@@ -668,7 +668,7 @@
     const down = hasHp(c) && curHp(c) <= 0;
     return el('div', {
       class: `row t-${c.type}${isCur ? ' current' : ''}${isNext ? ' next' : ''}${c.hidden ? ' is-hidden' : ''}`
-        + `${isBloodied(c) ? ' bloodied' : ''}${isBloodied(c) && c.hideBloodied ? ' blood-private' : ''}${down && showHp() ? ' down' : ''}`,
+        + `${isBloodied(c) ? ' bloodied' : ''}${down && showHp() ? ' down' : ''}`,
       style: isBloodied(c) ? `--blood-img:${bloodImage(c.id)}` : null,
       dataset: { id: c.id },
     },
@@ -1679,12 +1679,7 @@
         ? [el('button', { class: 'mini-btn dmg', title: 'Damage (Enter) — uses temp HP first', onclick: () => apply('dmg') }, '− Dmg'),
           el('button', { class: 'mini-btn heal', title: 'Heal', onclick: () => apply('heal') }, '+ Heal'),
           el('button', { class: 'mini-btn temp', title: 'Set temporary HP (0 clears)', onclick: () => apply('temp') }, 'Temp'),
-          el('button', { class: 'mini-btn', title: 'Set max HP', onclick: () => apply('max') }, 'Max'),
-          bloodToggleShown(c) && el('button', {
-            class: 'mini-btn blood-toggle' + (c.hideBloodied ? ' secret' : ''),
-            title: c.hideBloodied ? 'Bloodied is secret — click to let players see it' : 'Players see when bloodied — click to keep it secret',
-            onclick: () => { setBloodSecret(c.id, !c.hideBloodied); },
-          }, c.hideBloodied ? '🩸 secret' : '🩸 shown')]
+          el('button', { class: 'mini-btn', title: 'Set max HP', onclick: () => apply('max') }, 'Max')]
         : el('button', { class: 'mini-btn primary', onclick: () => apply('max') }, 'Set max'),
       el('button', { class: 'mini-btn', title: 'Close', onclick: done }, '✕'));
   }
