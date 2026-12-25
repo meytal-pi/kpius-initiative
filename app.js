@@ -58,7 +58,7 @@
     Hex: { prompt: 'Hex — disadvantage on ability checks with:', choices: ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] },
   };
   const FB_VERSION = '10.12.2';
-  const APP_VERSION = 18; // bumped by tools/bump-version.ps1 together with version.json
+  const APP_VERSION = 19; // bumped by tools/bump-version.ps1 together with version.json
 
   // ================================================================
   //  Small utilities
@@ -1149,8 +1149,8 @@
           field('Name', name),
           field('Type', typeSel),
           hpField,
-          bloodRow,
           prefs.dm && toggleRow('Hidden from players', 'Only visible on DM screens until revealed', hidden, (v) => { hidden = v; }),
+          bloodRow,
           partyRow),
         el('div', { class: 'add-right' },
           field('Initiative', el('span', { class: 'muted small' }, 'Leave empty to enter later'), kp.el))),
